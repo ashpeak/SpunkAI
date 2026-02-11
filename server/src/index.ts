@@ -25,7 +25,7 @@ app.use(
 // Health check
 app.get('/api/test', (c) => {
   return c.json({
-    message: 'CoachOS API is running',
+    message: 'SpunkAI API is running',
     version: '1.0.0',
   });
 });

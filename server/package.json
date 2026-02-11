@@ -1,7 +1,7 @@
 {
   "name": "server",
   "version": "1.0.0",
-  "description": "CoachOS Backend API",
+  "description": "SpunkAI Backend API",
   "main": "src/index.ts",
   "type": "commonjs",
   "scripts": {
