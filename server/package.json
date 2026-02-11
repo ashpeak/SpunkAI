@@ -14,12 +14,14 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "@aws-sdk/client-bedrock-runtime": "^3.981.0",
+    "@google-cloud/vertexai": "^1.10.0",
     "@google/generative-ai": "^0.24.1",
     "@hono/node-server": "^1.19.9",
     "@supabase/supabase-js": "^2.93.1",
     "dotenv": "^17.2.3",
+    "google-auth-library": "^10.5.0",
     "hono": "^4.11.6",
+    "pdf-parse": "^1.1.1",
     "uuid": "^13.0.0"
   },
   "devDependencies": {

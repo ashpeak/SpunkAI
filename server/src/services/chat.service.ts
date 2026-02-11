@@ -1,39 +1,49 @@
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { VertexAI, FunctionDeclarationSchemaType, HarmCategory, HarmBlockThreshold, Content, Part, FunctionDeclaration, Tool } from "@google-cloud/vertexai";
 import { config } from "../config";
 import { supabaseAdmin } from "../lib/supabase";
+import { searchSimilarDocuments } from "./embedding.service";
+import path from "path";
 
-// Initialize Gemini client
-const genAI = new GoogleGenerativeAI(config.gemini.apiKey);
+// Set GOOGLE_APPLICATION_CREDENTIALS env var for the SDK
+if (config.vertex.credentialsPath) {
+    process.env.GOOGLE_APPLICATION_CREDENTIALS = path.resolve(config.vertex.credentialsPath);
+}
+
+// Initialize Vertex AI client
+const vertexAI = new VertexAI({
+    project: config.vertex.project,
+    location: config.vertex.location,
+});
 
 // Tool definitions for coach abilities
-const COACH_TOOLS = [
+const COACH_TOOLS: FunctionDeclaration[] = [
     {
         name: "create_alarm",
         description:
             "Create a single alarm. For recurring alarms (daily, weekly, etc.), call this ONCE with the appropriate recurrence value - the system handles repetition automatically. Do NOT call this multiple times for a recurring request.",
         parameters: {
-            type: "object",
+            type: FunctionDeclarationSchemaType.OBJECT,
             properties: {
                 title: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description: "A short, descriptive title for the alarm (e.g., 'Morning Workout', 'Take Medicine')",
                 },
                 description: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description: "Optional additional details or notes for the alarm",
                 },
                 scheduled_time: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description:
                         "ISO 8601 datetime string for when the alarm should FIRST ring (e.g., '2024-01-15T07:00:00+05:30'). If the specified time has already passed today, schedule for tomorrow. MUST include timezone offset.",
                 },
                 time_of_day: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description:
                         "REQUIRED. Time in HH:MM 24-hour format (e.g., '07:00' for 7 AM, '14:30' for 2:30 PM). Extract this from scheduled_time.",
                 },
                 recurrence: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description:
                         "How often the alarm repeats. Default: 'daily'. Use 'once' ONLY if user explicitly says 'one time', 'just once', or 'only today'.",
                     enum: ["once", "daily", "weekdays", "weekends", "weekly"],
@@ -47,18 +57,18 @@ const COACH_TOOLS = [
         description:
             "Create a ONE-TIME reminder notification. Reminders fire once at the exact scheduled time and then are marked complete. Use for: 'remind me to...', 'don't let me forget...', 'ping me at...'",
         parameters: {
-            type: "object",
+            type: FunctionDeclarationSchemaType.OBJECT,
             properties: {
                 title: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description: "What to remind the user about (e.g., 'Feed the cat', 'Call mom')",
                 },
                 description: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description: "Optional additional context for the reminder",
                 },
                 scheduled_time: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description:
                         "ISO 8601 datetime string for EXACTLY when to send the reminder (e.g., '2024-01-15T16:30:00+05:30'). For 'in X minutes' requests, calculate: CURRENT_TIME + X minutes. MUST include timezone offset.",
                 },
@@ -71,30 +81,30 @@ const COACH_TOOLS = [
         description:
             "Create a calendar event for scheduling appointments, meetings, or events. Events have a start time and optionally an end time.",
         parameters: {
-            type: "object",
+            type: FunctionDeclarationSchemaType.OBJECT,
             properties: {
                 title: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description: "Title of the event (e.g., 'Team Meeting', 'Doctor Appointment')",
                 },
                 description: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description: "Description, agenda, or notes for the event",
                 },
                 start_time: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description: "ISO 8601 datetime for when the event starts. MUST include timezone offset.",
                 },
                 end_time: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description: "ISO 8601 datetime for when the event ends. Optional - defaults to 1 hour after start.",
                 },
                 location: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description: "Where the event takes place (physical address or virtual link)",
                 },
                 is_all_day: {
-                    type: "boolean",
+                    type: FunctionDeclarationSchemaType.BOOLEAN,
                     description: "Set to true for all-day events (no specific time)",
                 },
             },
@@ -106,22 +116,22 @@ const COACH_TOOLS = [
         description:
             "Create a SINGLE to-do item. For creating just ONE task. If the user asks for multiple tasks, use create_todos_batch instead.",
         parameters: {
-            type: "object",
+            type: FunctionDeclarationSchemaType.OBJECT,
             properties: {
                 title: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description: "The specific task to be done (e.g., 'Buy groceries', 'Call dentist').",
                 },
                 description: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description: "Additional details, subtasks, or notes about the task",
                 },
                 due_date: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description: "Optional ISO 8601 datetime for when the task is due",
                 },
                 priority: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description: "Task priority level. Default: 'medium'",
                     enum: ["low", "medium", "high"],
                 },
@@ -134,28 +144,28 @@ const COACH_TOOLS = [
         description:
             "Create MULTIPLE to-do items at once. USE THIS when the user asks for 2 or more tasks (e.g., 'add 4 todos', 'create tasks for: X, Y, Z'). Each task in the array will be created as a separate todo item.",
         parameters: {
-            type: "object",
+            type: FunctionDeclarationSchemaType.OBJECT,
             properties: {
                 tasks: {
-                    type: "array",
+                    type: FunctionDeclarationSchemaType.ARRAY,
                     description: "Array of tasks to create. Each task must have a unique title.",
                     items: {
-                        type: "object",
+                        type: FunctionDeclarationSchemaType.OBJECT,
                         properties: {
                             title: {
-                                type: "string",
+                                type: FunctionDeclarationSchemaType.STRING,
                                 description: "The specific task to be done",
                             },
                             description: {
-                                type: "string",
+                                type: FunctionDeclarationSchemaType.STRING,
                                 description: "Optional additional details about the task",
                             },
                             due_date: {
-                                type: "string",
+                                type: FunctionDeclarationSchemaType.STRING,
                                 description: "Optional ISO 8601 datetime for when the task is due",
                             },
                             priority: {
-                                type: "string",
+                                type: FunctionDeclarationSchemaType.STRING,
                                 description: "Priority level: low, medium, or high",
                                 enum: ["low", "medium", "high"],
                             },
@@ -172,14 +182,14 @@ const COACH_TOOLS = [
         description:
             "Start a countdown timer for a specific duration. Use for cooking, exercise, breaks, pomodoro sessions, etc.",
         parameters: {
-            type: "object",
+            type: FunctionDeclarationSchemaType.OBJECT,
             properties: {
                 duration_seconds: {
-                    type: "number",
+                    type: FunctionDeclarationSchemaType.NUMBER,
                     description: "Duration of the timer in seconds (e.g., 300 for 5 minutes, 1800 for 30 minutes)",
                 },
                 title: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description: "Optional label for the timer (e.g., 'Pasta cooking', 'Break time')",
                 },
             },
@@ -191,14 +201,14 @@ const COACH_TOOLS = [
         description:
             "Save a note or piece of information. Use when the user wants to write down, save, remember, or jot something.",
         parameters: {
-            type: "object",
+            type: FunctionDeclarationSchemaType.OBJECT,
             properties: {
                 title: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description: "Optional title for the note (e.g., 'Meeting Notes', 'Ideas')",
                 },
                 content: {
-                    type: "string",
+                    type: FunctionDeclarationSchemaType.STRING,
                     description: "The actual content/text of the note",
                 },
             },
@@ -207,13 +217,13 @@ const COACH_TOOLS = [
     },
 ];
 
-// Get tools based on coach abilities
-function getToolsForAbilities(abilities: string[]) {
+// Get tools based on coach abilities - formatted for Vertex AI
+function getToolsForAbilities(abilities: string[]): Tool[] {
     const abilityToTools: Record<string, string[]> = {
         alarm: ["create_alarm"],
         reminder: ["create_reminder"],
         calendar: ["create_calendar_event"],
-        todo: ["create_todo", "create_todos_batch"], // Include batch tool for todos
+        todo: ["create_todo", "create_todos_batch"],
         timer: ["start_timer"],
         notes: ["create_note"],
     };
@@ -222,9 +232,15 @@ function getToolsForAbilities(abilities: string[]) {
         .flatMap((ability) => abilityToTools[ability] || [])
         .filter(Boolean);
 
-    return COACH_TOOLS.filter((tool) =>
+    const enabledFunctions = COACH_TOOLS.filter((tool) =>
         enabledToolNames.includes(tool.name)
     );
+
+    if (enabledFunctions.length === 0) return [];
+
+    return [{
+        functionDeclarations: enabledFunctions,
+    }];
 }
 
 // Build system prompt with context
@@ -234,7 +250,8 @@ async function buildSystemPrompt(
     userId: string,
     coachId: string,
     abilities: string[],
-    userTimezone?: string
+    userTimezone?: string,
+    userMessage?: string
 ): Promise<string> {
     let contextInfo = "";
 
@@ -319,6 +336,22 @@ async function buildSystemPrompt(
         }
     } catch (error) {
         console.error("Error fetching context:", error);
+    }
+
+    // ── RAG: Retrieve relevant knowledge base context ──────────────────────
+    let ragContext = "";
+    if (userMessage) {
+        try {
+            const relevantDocs = await searchSimilarDocuments(userMessage, coachId, 5, 0.3);
+            if (relevantDocs.length > 0) {
+                ragContext = relevantDocs
+                    .map((doc, i) => `[Source ${i + 1}${doc.metadata?.source ? ` - ${doc.metadata.source}` : ""}] ${doc.content}`)
+                    .join("\n\n");
+                console.log(`[RAG] Found ${relevantDocs.length} relevant context chunks for query`);
+            }
+        } catch (error) {
+            console.error("[RAG] Error fetching knowledge base context:", error);
+        }
     }
 
     // Use user's timezone or default to UTC
@@ -485,14 +518,24 @@ SECTION 6: USER'S CURRENT CONTEXT
 ================================================================================
 ${contextInfo ? `The user has the following existing items:${contextInfo}` : "No existing items found for this user."}
 
+${ragContext ? `================================================================================
+SECTION 7: KNOWLEDGE BASE CONTEXT
 ================================================================================
-SECTION 7: RESPONSE STYLE
+The following information was retrieved from this coach's knowledge base documents.
+Use this context to answer the user's question when relevant. If the context doesn't
+relate to the user's question, you may ignore it.
+
+${ragContext}
+` : ""}
+================================================================================
+SECTION ${ragContext ? "8" : "7"}: RESPONSE STYLE
 ================================================================================
 - Be conversational, warm, and helpful.
 - Keep responses concise but informative.
 - When using tools (reactive or proactive), be specific about what was created.
 - Stay in character with your Persona at all times.
 - If unsure about the user's intent for explicit requests, ask for clarification.
+- When answering from Knowledge Base Context, cite the source if available.
 `.trim();
 
     return systemPrompt;
@@ -643,7 +686,6 @@ async function executeTool(
             }
 
             case "create_todos_batch": {
-                // Handle batch todo creation
                 const tasks = input.tasks || [];
                 if (!Array.isArray(tasks) || tasks.length === 0) {
                     return { success: false, error: "No tasks provided in batch" };
@@ -666,7 +708,6 @@ async function executeTool(
 
                 if (error) throw error;
 
-                // Return all created todos
                 const createdTodos = (data || []).map((todo: any) => ({
                     id: todo.id,
                     title: todo.title,
@@ -688,7 +729,6 @@ async function executeTool(
             }
 
             case "start_timer": {
-                // Timers are ephemeral - just return the data for the client
                 return {
                     success: true,
                     data: {
@@ -755,6 +795,49 @@ export interface ChatResponse {
     toolResults: any[];
 }
 
+// Build messages array for Vertex AI (Gemini) format
+function buildVertexMessages(historyData: { role: string; content: string }[] | null, currentMessage: string): Content[] {
+    // Build chat history for Vertex AI
+    // Gemini requires: first message must be 'user', messages must alternate
+    // Gemini roles: 'user' and 'model' (not 'assistant')
+    let rawHistory: Content[] = (historyData || []).map((msg) => ({
+        role: msg.role === "assistant" ? "model" : "user",
+        parts: [{ text: msg.content }],
+    }));
+
+    // Skip leading 'model' messages (history must start with 'user')
+    while (rawHistory.length > 0 && rawHistory[0].role === "model") {
+        rawHistory = rawHistory.slice(1);
+    }
+
+    // Ensure alternating roles (merge consecutive same-role messages)
+    const history: Content[] = [];
+    for (const msg of rawHistory) {
+        if (history.length === 0 || history[history.length - 1].role !== msg.role) {
+            history.push(msg);
+        } else {
+            // Merge with previous message of same role
+            const prevText = (history[history.length - 1].parts[0] as { text: string }).text;
+            const currentText = (msg.parts[0] as { text: string }).text;
+            history[history.length - 1].parts = [{ text: prevText + "\n" + currentText }];
+        }
+    }
+
+    // Add the current user message
+    if (history.length === 0 || history[history.length - 1].role !== "user") {
+        history.push({
+            role: "user",
+            parts: [{ text: currentMessage }],
+        });
+    } else {
+        // Merge with last user message if history ends with user
+        const lastText = (history[history.length - 1].parts[0] as { text: string }).text;
+        history[history.length - 1].parts = [{ text: lastText + "\n" + currentMessage }];
+    }
+
+    return history;
+}
+
 export async function processMessage(request: ChatRequest): Promise<ChatResponse> {
     const {
         conversationId,
@@ -781,7 +864,8 @@ export async function processMessage(request: ChatRequest): Promise<ChatResponse
         userId,
         coachId,
         abilities,
-        timezone
+        timezone,
+        message
     );
 
     // Get conversation history
@@ -795,73 +879,63 @@ export async function processMessage(request: ChatRequest): Promise<ChatResponse
     // Get tools for this coach's abilities
     const tools = getToolsForAbilities(abilities);
 
-    // Initialize the model
-    const model = genAI.getGenerativeModel({
-        model: config.gemini.model,
-        systemInstruction: fullSystemPrompt,
-        tools: tools.length > 0 ? [{ functionDeclarations: tools }] as any : undefined,
-    });
-
-    // Build chat history for Gemini
-    // Gemini requires: 1) First message must be 'user', 2) Messages must alternate
-    let rawHistory = (historyData || []).map((msg) => ({
-        role: msg.role === "assistant" ? "model" : "user",
-        parts: [{ text: msg.content }],
-    }));
-
-    // Skip leading 'model' messages (history must start with 'user')
-    while (rawHistory.length > 0 && rawHistory[0].role === "model") {
-        rawHistory = rawHistory.slice(1);
-    }
-
-    // Ensure alternating roles (merge consecutive same-role messages)
-    const history: typeof rawHistory = [];
-    for (const msg of rawHistory) {
-        if (history.length === 0 || history[history.length - 1].role !== msg.role) {
-            history.push(msg);
-        } else {
-            // Merge with previous message of same role
-            history[history.length - 1].parts[0].text += "\n" + msg.parts[0].text;
-        }
-    }
-
-    // Start chat session
-    const chat = model.startChat({ history });
+    // Build messages array
+    const messages = buildVertexMessages(historyData, message);
 
     let finalResponse = "";
     const toolResults: any[] = [];
 
     try {
-        // Send message
-        let result = await chat.sendMessage(message);
+        // Get generative model with system instruction and tools
+        const model = vertexAI.getGenerativeModel({
+            model: config.vertex.modelId,
+            systemInstruction: { role: "user", parts: [{ text: fullSystemPrompt }] },
+            tools: tools.length > 0 ? tools : undefined,
+            generationConfig: {
+                maxOutputTokens: 4096,
+                temperature: 0.7,
+                topP: 0.9,
+            },
+            safetySettings: [
+                { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_NONE },
+                { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_NONE },
+                { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_NONE },
+                { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_NONE },
+            ],
+        });
+
+        let result = await model.generateContent({ contents: messages });
         let response = result.response;
 
+        console.log("[DEBUG] Full Vertex AI response:", JSON.stringify(response, null, 2));
+
         // Handle function calls in a loop
-        while (response.candidates?.[0]?.content?.parts?.some((part: any) => part.functionCall)) {
-            const functionCalls = response.candidates[0].content.parts.filter(
-                (part: any) => part.functionCall
-            );
+        while (response.candidates?.[0]?.content?.parts?.some(p => p.functionCall)) {
+            console.log("[DEBUG] Detected function call, processing tools...");
+            const candidate = response.candidates[0];
+            const functionCallParts = candidate.content.parts.filter(p => p.functionCall);
 
-            // Execute each function call
-            const functionResponses = [];
+            if (functionCallParts.length === 0) break;
 
-            for (const functionCall of functionCalls) {
-                const fc = (functionCall as any).functionCall;
-                if (!fc) continue;
-                const { name, args } = fc;
+            // Add the model's response (with function calls) to messages
+            messages.push(candidate.content);
 
+            // Execute each tool and build function response parts
+            const functionResponseParts: Part[] = [];
+            for (const part of functionCallParts) {
+                const fc = part.functionCall!;
                 const executionResult = await executeTool(
-                    name,
-                    args,
+                    fc.name,
+                    fc.args as Record<string, any>,
                     userId,
                     coachId,
                     conversationId,
                     timezone
                 );
 
-                functionResponses.push({
+                functionResponseParts.push({
                     functionResponse: {
-                        name,
+                        name: fc.name,
                         response: executionResult.success
                             ? executionResult.data
                             : { error: executionResult.error },
@@ -873,13 +947,25 @@ export async function processMessage(request: ChatRequest): Promise<ChatResponse
                 }
             }
 
-            // Send function responses back to continue the conversation
-            result = await chat.sendMessage(functionResponses);
+            // Add function responses as a user message
+            messages.push({
+                role: "user",
+                parts: functionResponseParts,
+            });
+
+            // Continue the conversation with tool results
+            result = await model.generateContent({ contents: messages });
             response = result.response;
         }
 
         // Extract final text response
-        finalResponse = response.text();
+        if (response.candidates?.[0]?.content?.parts) {
+            for (const part of response.candidates[0].content.parts) {
+                if (part.text) {
+                    finalResponse += part.text;
+                }
+            }
+        }
 
         // Save assistant message to database
         const { data: savedMessage, error: saveError } = await supabaseAdmin
@@ -903,7 +989,7 @@ export async function processMessage(request: ChatRequest): Promise<ChatResponse
             toolResults,
         };
     } catch (error: any) {
-        console.error("Error calling Gemini:", error);
+        console.error("Error calling Vertex AI:", error);
         throw new Error(`Failed to process message: ${error.message}`);
     }
 }
@@ -939,7 +1025,8 @@ export async function* processMessageStream(request: ChatRequest): AsyncGenerato
             userId,
             coachId,
             abilities,
-            timezone
+            timezone,
+            message
         );
 
         // Get conversation history
@@ -953,85 +1040,99 @@ export async function* processMessageStream(request: ChatRequest): AsyncGenerato
         // Get tools for this coach's abilities
         const tools = getToolsForAbilities(abilities);
 
-        // Initialize the model
-        const model = genAI.getGenerativeModel({
-            model: config.gemini.model,
-            systemInstruction: fullSystemPrompt,
-            tools: tools.length > 0 ? [{ functionDeclarations: tools }] as any : undefined,
-        });
+        // Build messages array
+        const messages = buildVertexMessages(historyData, message);
 
-        // Build chat history for Gemini
-        // Gemini requires: 1) First message must be 'user', 2) Messages must alternate
-        let rawHistory = (historyData || []).map((msg) => ({
-            role: msg.role === "assistant" ? "model" : "user",
-            parts: [{ text: msg.content }],
-        }));
-
-        // Skip leading 'model' messages (history must start with 'user')
-        while (rawHistory.length > 0 && rawHistory[0].role === "model") {
-            rawHistory = rawHistory.slice(1);
-        }
-
-        // Ensure alternating roles (merge consecutive same-role messages)
-        const history: typeof rawHistory = [];
-        for (const msg of rawHistory) {
-            if (history.length === 0 || history[history.length - 1].role !== msg.role) {
-                history.push(msg);
-            } else {
-                // Merge with previous message of same role
-                history[history.length - 1].parts[0].text += "\n" + msg.parts[0].text;
-            }
-        }
-
-        // Start chat session
-        const chat = model.startChat({ history });
         let fullResponse = "";
         const toolResults: any[] = [];
-        const processedFunctionCalls = new Set<string>(); // Track by name+args hash
 
-        // Send message with streaming
-        const streamResult = await chat.sendMessageStream(message);
+        // Get generative model
+        const model = vertexAI.getGenerativeModel({
+            model: config.vertex.modelId,
+            systemInstruction: { role: "user", parts: [{ text: fullSystemPrompt }] },
+            tools: tools.length > 0 ? tools : undefined,
+            generationConfig: {
+                maxOutputTokens: 4096,
+                temperature: 0.7,
+                topP: 0.9,
+            },
+            safetySettings: [
+                { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_NONE },
+                { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_NONE },
+                { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_NONE },
+                { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_NONE },
+            ],
+        });
 
-        // Stream text chunks
+        if (tools.length > 0) {
+            console.log("[DEBUG STREAM] Tools being sent:", JSON.stringify((tools[0] as any).functionDeclarations?.map((t: any) => t.name)));
+        } else {
+            console.log("[DEBUG STREAM] No tools available for this coach");
+        }
+
+        console.log("[DEBUG STREAM] Sending request to model:", config.vertex.modelId);
+
+        // Use streaming API
+        const streamResult = await model.generateContentStream({ contents: messages });
+
+        // Collect the full response to check for function calls
+        // Vertex AI streaming can repeat function calls across chunks, so deduplicate
+        let accumulatedParts: Part[] = [];
+        const seenFunctionCalls = new Set<string>();
+
         for await (const chunk of streamResult.stream) {
-            const chunkText = chunk.text();
-            if (chunkText) {
-                fullResponse += chunkText;
-                yield { type: 'text', data: chunkText };
+            if (chunk.candidates?.[0]?.content?.parts) {
+                for (const part of chunk.candidates[0].content.parts) {
+                    if (part.text) {
+                        fullResponse += part.text;
+                        yield { type: 'text', data: part.text };
+                    }
+                    if (part.functionCall) {
+                        // Deduplicate function calls by name + args
+                        const fcKey = `${part.functionCall.name}:${JSON.stringify(part.functionCall.args)}`;
+                        if (!seenFunctionCalls.has(fcKey)) {
+                            seenFunctionCalls.add(fcKey);
+                            accumulatedParts.push(part);
+                            console.log("[DEBUG STREAM] New function call detected:", part.functionCall.name);
+                        } else {
+                            console.log("[DEBUG STREAM] Skipping duplicate function call:", part.functionCall.name);
+                        }
+                    }
+                }
             }
         }
 
-        // After streaming completes, check if we need to handle function calls
-        // Access the response property which contains the aggregated result
-        const response = await streamResult.response;
-        const responseParts = response.candidates?.[0]?.content?.parts || [];
-        const functionCallParts = responseParts.filter((part: any) => part.functionCall);
+        // Handle function calls if any were detected
+        if (accumulatedParts.length > 0) {
+            console.log("[DEBUG STREAM] Processing function calls...");
 
+            // Add the model's response to messages
+            messages.push({
+                role: "model",
+                parts: accumulatedParts,
+            });
 
-        // Handle function calls only when we have the complete response
-        if (functionCallParts.length > 0) {
-            for (const functionCall of functionCallParts) {
-                const fc = (functionCall as any).functionCall;
-                if (!fc) continue;
-                const { name, args } = fc;
-
-                // Create a unique key for this function call
-                const callKey = `${name}:${JSON.stringify(args)}`;
-
-                // Skip if we've already processed this exact call
-                if (processedFunctionCalls.has(callKey)) {
-                    continue;
-                }
-                processedFunctionCalls.add(callKey);
-
+            // Execute each tool
+            const functionResponseParts: Part[] = [];
+            for (const part of accumulatedParts) {
+                const fc = part.functionCall!;
                 const executionResult = await executeTool(
-                    name,
-                    args,
+                    fc.name,
+                    fc.args as Record<string, any>,
                     userId,
                     coachId,
                     conversationId,
                     timezone
                 );
+
+                functionResponseParts.push({
+                    functionResponse: {
+                        name: fc.name,
+                        response: executionResult.success
+                            ? executionResult.data
+                            : { error: executionResult.error },
+                    },
+                });
 
                 if (executionResult.success && executionResult.data) {
                     toolResults.push(executionResult.data);
@@ -1039,42 +1140,23 @@ export async function* processMessageStream(request: ChatRequest): AsyncGenerato
                 }
             }
 
-            // If there were function calls, we need to continue the conversation
-            if (toolResults.length > 0) {
-                const functionResponses = toolResults.map(tr => {
-                    let toolName = `create_${tr.type}`;
-                    // Fix mapping for special cases
-                    if (tr.type === 'timer') toolName = 'start_timer';
-                    if (tr.type === 'calendar') toolName = 'create_calendar_event';
-                    if (tr.type === 'todos_batch') toolName = 'create_todos_batch';
+            // Add function responses
+            messages.push({
+                role: "user",
+                parts: functionResponseParts,
+            });
 
-                    return {
-                        functionResponse: {
-                            name: toolName,
-                            response: tr,
-                        },
-                    };
-                });
+            // Get follow-up response with streaming
+            const followUpStream = await model.generateContentStream({ contents: messages });
 
-                // Get follow-up response after tool execution
-                const followUpResult = await chat.sendMessageStream(functionResponses);
-
-                for await (const chunk of followUpResult.stream) {
-                    const chunkText = chunk.text();
-                    if (chunkText) {
-                        fullResponse += chunkText;
-                        yield { type: 'text', data: chunkText };
+            for await (const chunk of followUpStream.stream) {
+                if (chunk.candidates?.[0]?.content?.parts) {
+                    for (const part of chunk.candidates[0].content.parts) {
+                        if (part.text) {
+                            fullResponse += part.text;
+                            yield { type: 'text', data: part.text };
+                        }
                     }
-                }
-
-                // Also check the aggregated response in case streaming didn't yield text
-                const followUpResponse = await followUpResult.response;
-                const followUpText = followUpResponse.text();
-
-                // If we got text from aggregated but not from streaming, send it now
-                if (followUpText && fullResponse.length === 0) {
-                    fullResponse = followUpText;
-                    yield { type: 'text', data: followUpText };
                 }
             }
         }
@@ -1115,10 +1197,6 @@ export async function* processMessageStream(request: ChatRequest): AsyncGenerato
 // Enhance a system prompt using AI
 export async function enhanceSystemPrompt(draftPrompt: string): Promise<string> {
     try {
-        const model = genAI.getGenerativeModel({
-            model: config.gemini.model,
-        });
-
         const prompt = `You are an expert prompt engineer. Your task is to rewrite and improve the following system prompt for an AI persona/coach.
         
         Rules:
@@ -1130,9 +1208,30 @@ export async function enhanceSystemPrompt(draftPrompt: string): Promise<string> 
         Draft Prompt:
         "${draftPrompt}"`;
 
-        const result = await model.generateContent(prompt);
-        const response = result.response;
-        let enhancedPrompt = response.text().trim();
+        const model = vertexAI.getGenerativeModel({
+            model: config.vertex.modelId,
+            systemInstruction: { role: "user", parts: [{ text: "You are an expert prompt engineer." }] },
+            generationConfig: {
+                maxOutputTokens: 4096,
+                temperature: 0.7,
+                topP: 0.9,
+            },
+        });
+
+        const result = await model.generateContent({
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+        });
+
+        let enhancedPrompt = "";
+        if (result.response.candidates?.[0]?.content?.parts) {
+            for (const part of result.response.candidates[0].content.parts) {
+                if (part.text) {
+                    enhancedPrompt += part.text;
+                }
+            }
+        }
+
+        enhancedPrompt = enhancedPrompt.trim();
 
         // Remove any surrounding quotes if present
         if (enhancedPrompt.startsWith('"') && enhancedPrompt.endsWith('"')) {

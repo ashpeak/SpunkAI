@@ -35,11 +35,13 @@ app.get('/health', (c) => {
 });
 
 import webhookRoutes from './routes/webhook.routes';
+import contextRoutes from './routes/context.routes';
 
 // Routes
 app.route('/api/auth', authRoutes);
 app.route('/api/chat', chatRoutes);
 app.route('/api/webhooks', webhookRoutes);
+app.route('/api/context', contextRoutes);
 
 // 404 handler
 app.notFound((c) => {
