@@ -12,6 +12,9 @@ contextRoutes.post("/search", contextController.searchContext);
 // POST /context/list - List all context sources for a coach
 contextRoutes.post("/list", contextController.listContext);
 
+// POST /context/list-all - List context sources across multiple coaches
+contextRoutes.post("/list-all", contextController.listAll);
+
 // POST /context/delete - Delete context for a coach (optionally by source)
 contextRoutes.post("/delete", contextController.deleteContext);
 

@@ -3,6 +3,7 @@ import {
     processDocument,
     searchSimilarDocuments,
     listCoachContext,
+    listAllContext,
     deleteCoachEmbeddings,
 } from "../services/embedding.service";
 
@@ -123,6 +124,31 @@ export const contextController = {
             console.error("Context search error:", error);
             return c.json(
                 { error: error.message || "Failed to search context" },
+                500
+            );
+        }
+    },
+
+    /**
+     * List context sources across all provided coaches.
+     * 
+     * Body (JSON):
+     *   - coachIds: string[] (required)
+     */
+    async listAll(c: Context) {
+        try {
+            const body = await c.req.json<{ coachIds: string[] }>();
+
+            if (!body.coachIds || !Array.isArray(body.coachIds) || body.coachIds.length === 0) {
+                return c.json({ error: "Missing required field: coachIds (string[])" }, 400);
+            }
+
+            const items = await listAllContext(body.coachIds);
+            return c.json({ items });
+        } catch (error: any) {
+            console.error("List all context error:", error);
+            return c.json(
+                { error: error.message || "Failed to list all context" },
                 500
             );
         }

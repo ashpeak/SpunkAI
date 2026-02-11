@@ -464,6 +464,47 @@ export async function listCoachContext(coachId: string): Promise<any[]> {
 }
 
 /**
+ * List context sources across multiple coaches at once.
+ * Returns items with coachId so the frontend can group/filter.
+ */
+export async function listAllContext(coachIds: string[]): Promise<any[]> {
+    if (coachIds.length === 0) return [];
+
+    const { data, error } = await supabaseAdmin
+        .from("embeddings")
+        .select("id, coach_id, metadata, created_at")
+        .in("coach_id", coachIds)
+        .order("created_at", { ascending: false });
+
+    if (error) {
+        console.error("[Embedding] ListAll error:", error);
+        throw new Error(`Failed to list all context: ${error.message}`);
+    }
+
+    // Group by (coach_id + source) to deduplicate chunks
+    const key = (coachId: string, source: string) => `${coachId}::${source}`;
+    const sources = new Map<string, any>();
+
+    for (const item of data || []) {
+        const sourceName = item.metadata?.source || "Unknown";
+        const k = key(item.coach_id, sourceName);
+
+        if (!sources.has(k)) {
+            sources.set(k, {
+                id: sourceName,
+                coachId: item.coach_id,
+                type: item.metadata?.sourceType || "text",
+                content: item.metadata?.sourceType === "text" ? "Text Note" : sourceName,
+                fileName: sourceName,
+                createdAt: item.created_at,
+            });
+        }
+    }
+
+    return Array.from(sources.values());
+}
+
+/**
  * Delete embeddings for a given coach.
  * Optionally filter by source name to delete a specific file/note.
  */
