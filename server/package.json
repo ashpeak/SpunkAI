@@ -21,7 +21,6 @@
     "dotenv": "^17.2.3",
     "google-auth-library": "^10.5.0",
     "hono": "^4.11.6",
-    "pdf-parse": "^1.1.1",
     "uuid": "^13.0.0"
   },
   "devDependencies": {

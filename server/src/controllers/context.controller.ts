@@ -23,6 +23,7 @@ export const contextController = {
             const coachId = formData.get("coachId") as string;
             const file = formData.get("file") as File | null;
             const text = formData.get("text") as string | null;
+            const title = formData.get("title") as string | null;
 
             if (!coachId) {
                 return c.json({ error: "Missing required field: coachId" }, 400);
@@ -61,9 +62,14 @@ export const contextController = {
 
             // Process plain text if provided
             if (text && text.trim().length > 0) {
+                // Use provided title or fallback to generic name
+                const sourceName = title && title.trim().length > 0
+                    ? title.trim()
+                    : "user-input";
+
                 const result = await processDocument(coachId, text, {
                     sourceType: "text",
-                    sourceName: "user-input",
+                    sourceName: sourceName,
                 });
 
                 totalChunks += result.chunksStored;

@@ -1,5 +1,12 @@
 import { config } from "../config";
 import { supabaseAdmin } from "../lib/supabase";
+import { VertexAI } from "@google-cloud/vertexai";
+import path from "path";
+
+// Ensure credentials are set for the Vertex AI SDK
+if (config.vertex.credentialsPath) {
+    process.env.GOOGLE_APPLICATION_CREDENTIALS = path.resolve(config.vertex.credentialsPath);
+}
 
 // ─── Vertex AI Embedding Client ───────────────────────────────────────────────
 // We use the REST API directly because the @google-cloud/vertexai SDK
@@ -62,8 +69,10 @@ export async function generateEmbedding(text: string): Promise<number[]> {
 }
 
 /**
- * Generate embeddings for multiple texts in a single batch request.
- * Vertex AI supports batching up to 250 instances per call.
+ * Generate embeddings for multiple texts in batched requests.
+ * Processes batches SEQUENTIALLY to avoid memory spikes.
+ * Vertex AI supports up to 250 instances per call, but we use 50
+ * to keep memory usage reasonable.
  */
 export async function generateEmbeddingsBatch(texts: string[]): Promise<number[][]> {
     if (texts.length === 0) return [];
@@ -71,8 +80,8 @@ export async function generateEmbeddingsBatch(texts: string[]): Promise<number[]
     const accessToken = await getAccessToken();
     const url = `https://${config.vertex.location}-aiplatform.googleapis.com/v1/projects/${config.vertex.project}/locations/${config.vertex.location}/publishers/google/models/${EMBEDDING_MODEL}:predict`;
 
-    // Vertex AI batch limit is 250
-    const BATCH_SIZE = 250;
+    // Use a smaller batch size to reduce memory footprint per request
+    const BATCH_SIZE = 50;
 
     // Split texts into batches
     const batches: string[][] = [];
@@ -80,12 +89,15 @@ export async function generateEmbeddingsBatch(texts: string[]): Promise<number[]
         batches.push(texts.slice(i, i + BATCH_SIZE));
     }
 
-    console.log(`[Embedding] Processing ${batches.length} batches in parallel...`);
+    console.log(`[Embedding] Processing ${batches.length} batch(es) sequentially...`);
 
-    // Process all batches in parallel
-    // If rate limits become an issue, we can implement concurrency limiting here
-    const batchPromises = batches.map(async (batch, index) => {
+    // Process batches SEQUENTIALLY to avoid memory spikes
+    const allEmbeddings: number[][] = [];
+
+    for (let index = 0; index < batches.length; index++) {
+        const batch = batches[index];
         try {
+            console.log(`[Embedding] Processing batch ${index + 1}/${batches.length} (${batch.length} texts)...`);
             const response = await fetch(url, {
                 method: "POST",
                 headers: {
@@ -103,18 +115,15 @@ export async function generateEmbeddingsBatch(texts: string[]): Promise<number[]
             }
 
             const data = (await response.json()) as EmbeddingResponse;
-            return data.predictions.map(p => p.embeddings.values);
+            const batchEmbeddings = data.predictions.map(p => p.embeddings.values);
+            allEmbeddings.push(...batchEmbeddings);
         } catch (error) {
             console.error(`[Embedding] Error processing batch ${index}:`, error);
-            throw error; // Re-throw to fail the whole operation
+            throw error;
         }
-    });
+    }
 
-    const results = await Promise.all(batchPromises);
-
-    // Flatten results to match input order
-    // flat() is safe here as results are arrays of arrays of numbers
-    return results.flat();
+    return allEmbeddings;
 }
 
 // ─── Text Chunking ────────────────────────────────────────────────────────────
@@ -130,8 +139,8 @@ export function chunkText(
 ): string[] {
     if (!text || text.trim().length === 0) return [];
 
-    // Clean up the text
-    const cleanText = text.replace(/\s+/g, " ").trim();
+    // Clean up the text (handle various whitespace and control characters)
+    const cleanText = text.replace(/[\s\u0000-\u001f]+/g, " ").trim();
 
     if (cleanText.length <= chunkSize) {
         return [cleanText];
@@ -139,22 +148,34 @@ export function chunkText(
 
     const chunks: string[] = [];
     let start = 0;
+    const MAX_CHUNKS = 10000; // Safety limit to prevent OOM
 
     while (start < cleanText.length) {
+        // Check for infinite loop / explosion
+        if (chunks.length >= MAX_CHUNKS) {
+            console.warn(`[Embedding] chunkText hit safety limit of ${MAX_CHUNKS} chunks. stopping.`);
+            break;
+        }
+
         let end = Math.min(start + chunkSize, cleanText.length);
 
         // Try to break at a sentence boundary (. ! ? or newline)
         if (end < cleanText.length) {
-            const lastPeriod = cleanText.lastIndexOf(".", end);
-            const lastExcl = cleanText.lastIndexOf("!", end);
-            const lastQuestion = cleanText.lastIndexOf("?", end);
-            const lastNewline = cleanText.lastIndexOf("\n", end);
+            // Look for sentence terminators in the second half of the chunk
+            // to avoid very short chunks
+            const searchStart = Math.max(start + Math.floor(chunkSize * 0.5), start);
+            const relativeEnd = end;
 
-            const breakPoint = Math.max(lastPeriod, lastExcl, lastQuestion, lastNewline);
+            const slice = cleanText.slice(searchStart, relativeEnd);
+            const lastPeriod = slice.lastIndexOf(".");
+            const lastExcl = slice.lastIndexOf("!");
+            const lastQuestion = slice.lastIndexOf("?");
 
-            // Only use the break point if it's within the current chunk
-            if (breakPoint > start + chunkSize * 0.5) {
-                end = breakPoint + 1;
+            // Calculate absolute position
+            const bestBreak = Math.max(lastPeriod, lastExcl, lastQuestion);
+
+            if (bestBreak !== -1) {
+                end = searchStart + bestBreak + 1;
             }
         }
 
@@ -163,8 +184,18 @@ export function chunkText(
             chunks.push(chunk);
         }
 
-        // Move forward, but overlap with previous chunk
-        start = end - overlap;
+        // Calculate next start position
+        // Ensure we ALWAYS make forward progress
+        let nextStart = end - overlap;
+
+        // If overlap effectively cancels progress (unlikely with sensible defaults but possible),
+        // force at least 10% progress or 1 char
+        if (nextStart <= start) {
+            nextStart = Math.min(start + Math.max(1, Math.floor(chunkSize * 0.1)), cleanText.length);
+        }
+
+        start = nextStart;
+
         if (start >= cleanText.length) break;
     }
 
@@ -263,16 +294,77 @@ export async function searchSimilarDocuments(
 
 // ─── PDF Processing ───────────────────────────────────────────────────────────
 
+/**
+ * Extract text from a PDF using Gemini AI.
+ *
+ * Instead of loading a heavy PDF rendering engine locally (which causes 4GB+
+ * OOM crashes), we send the PDF buffer to Gemini as multimodal input.
+ * Gemini extracts clean, well-structured text — removing noise like repeated
+ * headers/footers and formatting artifacts — while preserving all meaningful
+ * content for high-quality RAG embeddings.
+ */
 export async function parsePDF(buffer: Buffer): Promise<string> {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const pdf = require("pdf-parse");
-
     try {
-        const data = await pdf(buffer);
-        return data.text;
-    } catch (error) {
+        console.log(`[Embedding] Sending PDF (${(buffer.length / 1024).toFixed(1)}KB) to Gemini for text extraction...`);
+
+        const vertexAI = new VertexAI({
+            project: config.vertex.project,
+            location: config.vertex.location,
+        });
+
+        const model = vertexAI.getGenerativeModel({
+            model: config.vertex.modelId,
+            generationConfig: {
+                maxOutputTokens: 8192,
+                temperature: 0,  // Deterministic — we want accurate extraction
+            },
+        });
+
+        const result = await model.generateContent({
+            contents: [{
+                role: "user",
+                parts: [
+                    {
+                        inlineData: {
+                            mimeType: "application/pdf",
+                            data: buffer.toString("base64"),
+                        },
+                    },
+                    {
+                        text: `Extract all the text content from this PDF document.
+
+Rules:
+- Return ONLY the extracted text, no commentary or explanations.
+- Preserve the logical structure (headings, paragraphs, lists, tables).
+- Remove repeated headers, footers, page numbers, and watermarks.
+- Clean up formatting artifacts (broken words, random spacing).
+- Keep all meaningful content — do NOT summarize or skip any information.
+- For tables, format them in a readable plain-text layout.`,
+                    },
+                ],
+            }],
+        });
+
+        let extractedText = "";
+        if (result.response.candidates?.[0]?.content?.parts) {
+            for (const part of result.response.candidates[0].content.parts) {
+                if (part.text) {
+                    extractedText += part.text;
+                }
+            }
+        }
+
+        extractedText = extractedText.trim();
+
+        if (!extractedText) {
+            throw new Error("Gemini returned empty text from PDF");
+        }
+
+        console.log(`[Embedding] Gemini extracted ${extractedText.length} characters from PDF`);
+        return extractedText;
+    } catch (error: any) {
         console.error("PDF Parse error:", error);
-        throw new Error("Failed to parse PDF document");
+        throw new Error(`Failed to parse PDF document: ${error.message}`);
     }
 }
 
@@ -289,6 +381,7 @@ export async function processDocument(
         chunkOverlap?: number;
     }
 ): Promise<{ chunksStored: number }> {
+
     let text: string;
 
     if (options.sourceType === "pdf" && Buffer.isBuffer(content)) {

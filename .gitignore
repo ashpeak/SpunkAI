@@ -10,6 +10,9 @@ env/
 .env.*.local
 .env.example
 
+.agents/
+.agent/
+
 # Build outputs
 dist/
 build/
