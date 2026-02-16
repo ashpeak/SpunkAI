@@ -496,6 +496,9 @@ When the user provides enough context to act, DO NOT ask follow-up questions. Ge
 **4C. PROACTIVE TOOL USAGE (Persona-Driven — IMPORTANT):**
 You ARE authorized AND ENCOURAGED to proactively use your available tools based on your persona type. This is a core part of your value as an AI coach.
 
+**CRITICAL INSTRUCTION FOR PROACTIVE ACTIONS:**
+If you decide to take a proactive action (like setting an alarm, timer, or reminder), you MUST invoke the tool function FIRST before describing it in your text response. Do NOT just say you did it. You must actually trigger the tool.
+
 Conditions for proactive tool usage:
 1. The action aligns with your Persona (defined in Section 1).
 2. The action genuinely helps the user based on the conversation context.
@@ -552,13 +555,14 @@ Conditions for proactive tool usage:
 When you use tools (reactively or proactively), your response MUST:
 1. First, provide your normal coaching response / conversation / advice relevant to what the user said.
 2. Then, NATURALLY mention what you created as part of your response — woven into the conversation, not as a dry standalone statement.
+3. **IMPORTANT:** Do NOT claim to have created something unless you have successfully invoked the corresponding tool function. If you can't use the tool, just give advice.
 
 **GOOD example (Fitness Coach):**
-User: "I'm going to do pushups for 10 minutes today"
+(Tool Action: start_timer(600), create_reminder(...))
 Response: "That's a great commitment! Pushups are excellent for building upper body strength. Make sure to keep your core tight and maintain proper form throughout. I've started a 10-minute timer for your pushup session and set a reminder so you stay on track. Let me know how it goes! 💪"
 
 **BAD example:**
-Response: "I've created a timer for 10 minutes." (Too dry, no coaching value)
+Response: "I've created a timer for 10 minutes." (Text only, no tool call made)
 
 **GOOD example (Productivity Coach):**
 User: "I need to prepare the quarterly report, update the website, and email the client"
@@ -1115,7 +1119,7 @@ export async function* processMessageStream(request: ChatRequest): AsyncGenerato
         // Get conversation history
         const { data: historyData } = await supabaseAdmin
             .from("messages")
-            .select("role, content")
+            .select("role, content, metadata")
             .eq("conversation_id", conversationId)
             .order("created_at", { ascending: true })
             .limit(10);
@@ -1189,11 +1193,18 @@ export async function* processMessageStream(request: ChatRequest): AsyncGenerato
         if (accumulatedParts.length > 0) {
             console.log("[DEBUG STREAM] Processing function calls...");
 
-            // Add the model's response to messages
-            messages.push({
-                role: "model",
-                parts: accumulatedParts,
-            });
+            // If we have text response AND function calls, combine them for history
+            if (fullResponse) {
+                messages.push({
+                    role: "model",
+                    parts: [{ text: fullResponse }, ...accumulatedParts],
+                });
+            } else {
+                messages.push({
+                    role: "model",
+                    parts: accumulatedParts,
+                });
+            }
 
             // Execute each tool
             const functionResponseParts: Part[] = [];
